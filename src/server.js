@@ -16,6 +16,9 @@ const noteRoutes = require('./routes/note.routes');
 const groupRoutes = require('./routes/group.routes');
 const tableRoutes = require('./routes/table.routes');
 const ocrRoutes = require('./routes/ocr.routes');
+const colorRoutes = require('./routes/color.routes');
+const importRoutes = require('./routes/import.routes');
+const hudRoutes = require('./routes/hud.routes');
 
 // Import middleware
 const { errorHandler } = require('./middleware/error.middleware');
@@ -55,9 +58,16 @@ const authLimiter = rateLimit({
   message: 'Too many authentication attempts'
 });
 
+const importLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10, // limit import attempts
+  message: 'Too many import attempts'
+});
+
 app.use('/api/', limiter);
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
+app.use('/api/import/', importLimiter);
 
 // Health check
 app.get('/health', (req, res) => {
@@ -76,6 +86,9 @@ app.use('/api/notes', verifyToken, noteRoutes);
 app.use('/api/groups', verifyToken, groupRoutes);
 app.use('/api/tables', verifyToken, tableRoutes);
 app.use('/api/ocr', verifyToken, ocrRoutes);
+app.use('/api/colors', verifyToken, colorRoutes);
+app.use('/api/import', verifyToken, importRoutes);
+app.use('/api/hud', verifyToken, hudRoutes);
 
 // Socket.io connection handling
 io.on('connection', (socket) => {
@@ -127,6 +140,57 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Handle HUD updates
+  socket.on('hud_update', async (data) => {
+    if (socket.userId) {
+      io.to(`user:${socket.userId}`).emit('hud_updated', {
+        ...data,
+        timestamp: new Date()
+      });
+    }
+  });
+
+  // Handle color updates
+  socket.on('color_update', async (data) => {
+    if (socket.userId) {
+      // Notify user's groups about color changes if it's a group color
+      if (data.scope === 'GROUP' && data.groupId) {
+        io.to(`group:${data.groupId}`).emit('color_updated', {
+          ...data,
+          userId: socket.userId,
+          timestamp: new Date()
+        });
+      } else {
+        io.to(`user:${socket.userId}`).emit('color_updated', {
+          ...data,
+          timestamp: new Date()
+        });
+      }
+    }
+  });
+
+  // Handle table player updates (for HUD real-time sync)
+  socket.on('table_players_update', async (data) => {
+    if (socket.userId) {
+      io.to(`table:${data.tableId}`).emit('players_updated', {
+        tableId: data.tableId,
+        players: data.players,
+        updatedBy: socket.userId,
+        timestamp: new Date()
+      });
+    }
+  });
+
+  // Handle import progress updates
+  socket.on('import_progress', async (data) => {
+    if (socket.userId) {
+      io.to(`user:${socket.userId}`).emit('import_status', {
+        ...data,
+        timestamp: new Date()
+      });
+    }
+  });
+
   socket.on('disconnect', () => {
     console.log('User disconnected:', socket.id);
   });
@@ -143,6 +207,9 @@ const PORT = process.env.PORT || 5000;
 httpServer.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
   console.log(`📝 Environment: ${process.env.NODE_ENV || 'development'}`);
+  console.log(`🎨 Color System: Enabled`);
+  console.log(`📊 Import System: Enabled`);
+  console.log(`🎯 HUD System: Enabled`);
 });
 
 // Helper functions for socket
@@ -168,6 +235,14 @@ async function getUserGroups(userId) {
 // Graceful shutdown
 process.on('SIGTERM', () => {
   console.log('SIGTERM signal received: closing HTTP server');
+  httpServer.close(() => {
+    console.log('HTTP server closed');
+    process.exit(0);
+  });
+});
+
+process.on('SIGINT', () => {
+  console.log('SIGINT signal received: closing HTTP server');
   httpServer.close(() => {
     console.log('HTTP server closed');
     process.exit(0);
